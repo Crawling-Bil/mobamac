@@ -67,6 +67,7 @@ struct LocalTerminalHostView: NSViewRepresentable {
         view.apply(theme: TerminalTheme.theme(for: openSession.themeID))
         view.applyMobaMacTerminalFont()
         view.observeFullScreenFontScaling()
+        view.changeScrollback(TerminalBehaviorSettings.scrollbackLines)
         openSession.terminalView = view
         view.onRawData = { [weak openSession] data in
             openSession?.logger.write(data)

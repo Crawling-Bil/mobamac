@@ -96,6 +96,8 @@ private struct GeneralPreferencesView: View {
 private struct TerminalPreferencesView: View {
     @State private var copyOnSelect = TerminalBehaviorSettings.copyOnSelect
     @State private var rightClickPastes = TerminalBehaviorSettings.rightClickPastes
+    @State private var pasteLineByLine = TerminalBehaviorSettings.pasteLineByLine
+    @State private var scrollbackLines = TerminalBehaviorSettings.scrollbackLines
 
     var body: some View {
         Form {
@@ -115,6 +117,34 @@ private struct TerminalPreferencesView: View {
                     TerminalBehaviorSettings.rightClickPastes = newValue
                 }
             Text("Right-clicking in the terminal pastes instead of opening the context menu. Control-click still opens the menu. Pasting several lines asks for confirmation either way.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+                .padding(.vertical, 4)
+
+            Toggle("Paste several lines one at a time", isOn: $pasteLineByLine)
+                .onChange(of: pasteLineByLine) { _, newValue in
+                    TerminalBehaviorSettings.pasteLineByLine = newValue
+                }
+            Text("Each pasted line waits for the device to finish answering the one before, so every command's output stays together. A --More-- prompt stops the paste, and Control-C cancels the rest. The wait uses \"Wait for silence\" under Advanced.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+                .padding(.vertical, 4)
+
+            LabeledContent("Scrollback") {
+                HStack {
+                    TextField("", value: $scrollbackLines, format: .number)
+                        .frame(width: 80)
+                        .onSubmit { saveScrollback() }
+                        .onChange(of: scrollbackLines) { _, _ in saveScrollback() }
+                    Text("lines")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text("How much output each terminal keeps to scroll back through, from 1,000 to 200,000 lines. Applies to tabs opened or reconnected after the change. The session log always has everything.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -158,6 +188,12 @@ private struct BroadcastPreferencesView: View {
     }
 }
 
+extension TerminalPreferencesView {
+    fileprivate func saveScrollback() {
+        TerminalBehaviorSettings.scrollbackLines = scrollbackLines
+    }
+}
+
 private struct AdvancedPreferencesView: View {
     @State private var quietMilliseconds = StartupCommandSettings.quietMilliseconds
     @State private var lineDelayMilliseconds = StartupCommandSettings.lineDelayMilliseconds
@@ -166,7 +202,7 @@ private struct AdvancedPreferencesView: View {
         Form {
             Text("Startup command timing")
                 .font(.callout)
-            Text("A device accepts the connection before its shell is reading input, so startup commands wait for it to stop sending first. Increase these for slow devices or consoles that print a long banner.")
+            Text("A device accepts the connection before its shell is reading input, so startup commands wait for it to stop sending first. Pasted lines use the same wait between lines. Increase these for slow devices or consoles that print a long banner.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

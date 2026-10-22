@@ -19,6 +19,34 @@ enum TerminalBehaviorSettings {
         get { UserDefaults.standard.bool(forKey: rightClickPastesKey) }
         set { UserDefaults.standard.set(newValue, forKey: rightClickPastesKey) }
     }
+
+    private static let scrollbackLinesKey = "MobaMac.scrollbackLines"
+    private static let pasteLineByLineKey = "MobaMac.pasteLineByLine"
+
+    static let scrollbackRange = 1_000...200_000
+
+    /// Lines each terminal keeps above the screen. SwiftTerm's default is
+    /// 500, which one "show running-config" on an access switch overflows,
+    /// so the start of the output was gone before it could be read.
+    /// 10,000 lines costs a few megabytes per tab.
+    static var scrollbackLines: Int {
+        get {
+            let stored = UserDefaults.standard.object(forKey: scrollbackLinesKey) as? Int ?? 10_000
+            return min(max(stored, scrollbackRange.lowerBound), scrollbackRange.upperBound)
+        }
+        set {
+            let clamped = min(max(newValue, scrollbackRange.lowerBound), scrollbackRange.upperBound)
+            UserDefaults.standard.set(clamped, forKey: scrollbackLinesKey)
+        }
+    }
+
+    /// Whether a multi-line paste goes out one line at a time (PastePacer).
+    /// On by default: sending a block at once interleaves the device's
+    /// echoes with its output.
+    static var pasteLineByLine: Bool {
+        get { UserDefaults.standard.object(forKey: pasteLineByLineKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: pasteLineByLineKey) }
+    }
 }
 
 /// Shared by the two TerminalView subclasses MobaMac uses — one for

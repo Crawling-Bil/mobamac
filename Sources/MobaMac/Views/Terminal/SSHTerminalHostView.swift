@@ -25,7 +25,11 @@ struct SSHTerminalHostView: NSViewRepresentable {
         terminalView.apply(theme: TerminalTheme.theme(for: openSession.themeID))
         terminalView.applyMobaMacTerminalFont()
         terminalView.observeFullScreenFontScaling()
+        terminalView.changeScrollback(TerminalBehaviorSettings.scrollbackLines)
         openSession.terminalView = terminalView
+        let input = OrderedInput { [weak ssh] data in await ssh?.send(data) }
+        openSession.input = input
+        openSession.pastePacer = PastePacer(input: input)
 
         ssh.onOutput = { [weak openSession, weak terminalView] data in
             // The logger always tees the raw, unmodified bytes the device
@@ -36,6 +40,7 @@ struct SSHTerminalHostView: NSViewRepresentable {
             // Same callback, so the startup runner sees exactly what the
             // device sent and can tell when it has gone quiet.
             openSession?.startupRunner?.noteOutput(data)
+            openSession?.pastePacer?.noteOutput(data)
 
             DispatchQueue.main.async {
                 guard let openSession else { return }
@@ -61,17 +66,19 @@ struct SSHTerminalHostView: NSViewRepresentable {
     func updateNSView(_ nsView: TerminalView, context: Context) {}
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(ssh: ssh, sessionID: openSession.id, sessionManager: sessionManager)
+        Coordinator(ssh: ssh, openSession: openSession, sessionManager: sessionManager)
     }
 
     final class Coordinator: NSObject, TerminalViewDelegate {
         let ssh: SSHConnectionSession
         let sessionID: OpenSession.ID
+        weak var openSession: OpenSession?
         let sessionManager: SessionManager
 
-        init(ssh: SSHConnectionSession, sessionID: OpenSession.ID, sessionManager: SessionManager) {
+        init(ssh: SSHConnectionSession, openSession: OpenSession, sessionManager: SessionManager) {
             self.ssh = ssh
-            self.sessionID = sessionID
+            self.sessionID = openSession.id
+            self.openSession = openSession
             self.sessionManager = sessionManager
         }
 
@@ -83,6 +90,15 @@ struct SSHTerminalHostView: NSViewRepresentable {
             // before firing what could be several unintended commands in a
             // row at the device on the other end of this session.
             guard MultiLinePasteGuard.shouldSend(payload) else { return }
+            // Control-C stops a line-by-line paste that is still going.
+            if payload.contains(0x03) {
+                sessionManager.cancelPastes(from: sessionID)
+            }
+            // A multi-line paste goes out one line at a time, to the same
+            // tabs it would otherwise have reached at once.
+            if sessionManager.pasteLineByLine(payload, from: sessionID) {
+                return
+            }
             // Only a tab the user has explicitly opted into broadcast (via
             // the Broadcast popover) replicates its keystrokes elsewhere —
             // every other tab behaves exactly like a normal, un-broadcast
@@ -90,13 +106,18 @@ struct SSHTerminalHostView: NSViewRepresentable {
             // safety fix from the UI spec: no more all-or-nothing multi-exec.
             if sessionManager.broadcastTargetIDs.contains(sessionID) {
                 sessionManager.broadcast(payload, from: sessionID)
+            } else if let input = openSession?.input {
+                input.enqueue(payload)
             } else {
                 Task { await ssh.send(payload) }
             }
         }
 
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-            Task { await ssh.resize(cols: newCols, rows: newRows) }
+            // Synchronous on purpose: one Task per report let a burst of
+            // sizes reach the device out of order. The session coalesces
+            // them and sends only the latest.
+            ssh.noteTerminalSize(cols: newCols, rows: newRows)
         }
 
         func setTerminalTitle(source: TerminalView, title: String) {}

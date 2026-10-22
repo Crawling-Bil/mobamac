@@ -116,6 +116,11 @@ final class OpenSession: ObservableObject, Identifiable {
     /// here so the terminal host views can feed it output and so a reconnect
     /// can replace it rather than leaving two running at once.
     var startupRunner: StartupCommandRunner?
+    /// This tab's input queue and paste pacer, set by the host view for the
+    /// connection it is showing, so a reconnect gets fresh ones. Broadcast
+    /// reaches other tabs through these too, keeping their input in order.
+    var input: OrderedInput?
+    var pastePacer: PastePacer?
 
     init(profile: SessionProfile, kind: OpenSessionKind, logger: SessionLogger) {
         self.profile = profile
@@ -236,6 +241,10 @@ final class SessionManager: ObservableObject {
         for session in openSessions {
             guard broadcastTargetIDs.contains(session.id) else { continue }
             if let only, !only.contains(session.id) { continue }
+            if let input = session.input, Self.isSSHKind(session.kind) {
+                input.enqueue(data)
+                continue
+            }
             switch session.kind {
             case .ssh(let ssh):
                 Task { await ssh.send(data) }
@@ -315,7 +324,11 @@ final class SessionManager: ObservableObject {
         let payload = Data((normalized + "\r").utf8)
         guard MultiLinePasteGuard.shouldSend(payload, sessionCount: count) else { return false }
 
-        broadcast(payload, from: nil, only: Set(ready.map(\.id)))
+        if TerminalBehaviorSettings.pasteLineByLine, let paste = PastePacer.lines(from: payload) {
+            startPacedPaste(paste, on: ready)
+        } else {
+            broadcast(payload, from: nil, only: Set(ready.map(\.id)))
+        }
 
         if !command.isEmpty, broadcastInputHistory.last != command {
             broadcastInputHistory.append(command)
@@ -332,6 +345,47 @@ final class SessionManager: ObservableObject {
             )
         }
         return true
+    }
+
+    // MARK: - Pasting
+
+    /// The tabs a paste typed into `senderID` should reach: every SSH
+    /// broadcast target when that tab is one, otherwise just that tab.
+    private func pasteTargets(from senderID: OpenSession.ID) -> [OpenSession] {
+        if broadcastTargetIDs.contains(senderID) {
+            return openSessions.filter { broadcastTargetIDs.contains($0.id) && Self.isSSHKind($0.kind) }
+        }
+        return openSessions.filter { $0.id == senderID }
+    }
+
+    /// Sends a multi-line paste line by line when that setting is on.
+    /// Returns false when `payload` is not something to pace, so the caller
+    /// sends it as it is.
+    func pasteLineByLine(_ payload: Data, from senderID: OpenSession.ID) -> Bool {
+        guard TerminalBehaviorSettings.pasteLineByLine, let paste = PastePacer.lines(from: payload) else {
+            return false
+        }
+        startPacedPaste(paste, on: pasteTargets(from: senderID))
+        return true
+    }
+
+    func startPacedPaste(_ paste: PastePacer.Lines, on sessions: [OpenSession]) {
+        for session in sessions {
+            let title = session.title
+            session.pastePacer?.start(paste) { [weak self] sent, total in
+                self?.showStatusNotice(
+                    "Paste stopped after line \(sent) of \(total) in \(title): the device is paging (--More--). Turn paging off, for example with \"terminal length 0\", and paste the rest.",
+                    seconds: 10
+                )
+            }
+        }
+    }
+
+    /// Control-C stops a paste in progress, in the same tabs it was sent to.
+    func cancelPastes(from senderID: OpenSession.ID) {
+        for session in pasteTargets(from: senderID) {
+            session.pastePacer?.cancel()
+        }
     }
 
     func showStatusNotice(_ text: String, seconds: Double = 4) {

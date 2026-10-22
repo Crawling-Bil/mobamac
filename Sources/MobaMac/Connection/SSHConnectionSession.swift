@@ -27,6 +27,25 @@ final class SSHConnectionSession: ConnectionSession {
     /// it after the closure that created it has returned control to us.
     private var stdinWriter: TTYStdinWriter?
 
+    /// The terminal's size as the view last reported it, and the size the
+    /// device was last told. Both live here, under `sizeLock`, because the
+    /// view reports sizes from the main thread while the PTY is set up on
+    /// a connection task, and the two used to miss each other.
+    ///
+    /// They missed each other in two ways. The tab's terminal view exists
+    /// before the connection does, so its first size reports arrived while
+    /// there was no PTY yet and were dropped, and the PTY was then always
+    /// requested at 80x24. A device that only reads the size at login, as
+    /// Cisco IOS does, kept 80 columns for the whole session however wide
+    /// the window was or became. And every report was sent from its own
+    /// unstructured Task, so a burst of them (going full screen changes the
+    /// frame and then the font) could reach the device out of order and
+    /// leave it with a stale size.
+    private let sizeLock = NSLock()
+    private var terminalSize: (cols: Int, rows: Int)?
+    private var sentSize: (cols: Int, rows: Int)?
+    private var sizeTask: Task<Void, Never>?
+
     /// UI spec §9.1: a device's idle `exec-timeout` (commonly 5 to 10
     /// minutes) drops a session that's just sitting there while someone
     /// reads a doc. After the configured idle interval `keepaliveTask`
@@ -113,11 +132,19 @@ final class SSHConnectionSession: ConnectionSession {
         let client = try await SSHClient.connect(to: settings)
         self.client = client
 
+        // The size the view has already reported, so the device starts at
+        // the size it is actually shown at. 80x24 only if the view has not
+        // reported yet; the real size then follows as a window change.
+        let initialSize: (cols: Int, rows: Int) = sizeLock.withLock {
+            let size = self.terminalSize ?? (cols: 80, rows: 24)
+            self.sentSize = size
+            return size
+        }
         let request = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: true,
             term: "xterm-256color",
-            terminalCharacterWidth: 80,
-            terminalRowHeight: 24,
+            terminalCharacterWidth: initialSize.cols,
+            terminalRowHeight: initialSize.rows,
             terminalPixelWidth: 0,
             terminalPixelHeight: 0,
             terminalModes: SSHTerminalModes([.ECHO: 1])
@@ -127,7 +154,10 @@ final class SSHConnectionSession: ConnectionSession {
             guard let self else { return }
             do {
                 try await client.withPTY(request) { ttyOutput, ttyStdinWriter in
-                    self.stdinWriter = ttyStdinWriter
+                    self.sizeLock.withLock { self.stdinWriter = ttyStdinWriter }
+                    // Anything the view reported between the PTY request
+                    // and now goes out before the first output is read.
+                    await self.sendTerminalSizeIfNeeded()
                     self.startKeepaliveIfNeeded()
                     for try await chunk in ttyOutput {
                         switch chunk {
@@ -207,8 +237,41 @@ final class SSHConnectionSession: ConnectionSession {
     }
 
     func resize(cols: Int, rows: Int) async {
-        guard let stdinWriter else { return }
-        try? await stdinWriter.changeSize(cols: cols, rows: rows, pixelWidth: 0, pixelHeight: 0)
+        self.noteTerminalSize(cols: cols, rows: rows)
+    }
+
+    /// Records the terminal's size and tells the device once the size has
+    /// stopped changing for a moment. Call it from the view as sizes come
+    /// in, synchronously, so the latest call is always the latest size.
+    ///
+    /// The short wait coalesces bursts, such as a live window resize or the
+    /// frame-then-font change of going full screen, into one window-change
+    /// request carrying the final size. Each new report cancels the pending
+    /// send, so an older size can never be sent after a newer one.
+    func noteTerminalSize(cols: Int, rows: Int) {
+        guard cols > 0, rows > 0 else { return }
+        sizeLock.withLock {
+            self.terminalSize = (cols: cols, rows: rows)
+            self.sizeTask?.cancel()
+            self.sizeTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+                await self?.sendTerminalSizeIfNeeded()
+            }
+        }
+    }
+
+    /// Sends the recorded size if a PTY exists and the device has not
+    /// already been given exactly this size.
+    private func sendTerminalSizeIfNeeded() async {
+        let pending: (writer: TTYStdinWriter, cols: Int, rows: Int)? = sizeLock.withLock {
+            guard let writer = self.stdinWriter, let size = self.terminalSize else { return nil }
+            if let sent = self.sentSize, sent == size { return nil }
+            self.sentSize = size
+            return (writer, size.cols, size.rows)
+        }
+        guard let pending else { return }
+        try? await pending.writer.changeSize(cols: pending.cols, rows: pending.rows, pixelWidth: 0, pixelHeight: 0)
     }
 
     func close() async {

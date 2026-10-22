@@ -3,6 +3,31 @@
 Newest first. Version numbers match `CFBundleShortVersionString` in
 `Scripts/build-app.sh`, and each release is tagged `v<version>.0`.
 
+## 1.21
+
+- An SSH session now starts at the size of the window it is shown in.
+  It used to start every session at 80 columns and only correct that
+  after the window was next resized, and devices that read the size only
+  at login, Cisco IOS among them, kept 80 columns for the whole session.
+  Output then filled only part of a wide or full screen window.
+- Resizing the window, or going full screen, sends the device one final
+  size once the change settles, instead of a burst of sizes that could
+  arrive out of order and leave the device with an old one.
+- Pasting several commands at once sends them one line at a time. Each
+  line waits until the device has finished answering the one before, so
+  every command's output stays together under it and errors are easy to
+  spot. The whole block used to go out at once, and the device's echoes
+  landed in the middle of earlier output. A --More-- prompt stops the
+  paste, so the remaining commands are not taken as answers to the pager,
+  and Control-C cancels what is left. It can be turned off in Settings,
+  under Terminal.
+- Each terminal keeps 10,000 lines of scrollback instead of 500, so the
+  start of a long "show running-config" is still there to scroll back to.
+  The amount is set in Settings, under Terminal.
+- Typing and pasting reach the device in exactly the order they were
+  entered. Each keystroke used to be sent separately, and under load two
+  could arrive swapped.
+
 ## 1.20
 
 - SSH reaches devices it used to turn away with "no SSH algorithm in
