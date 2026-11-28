@@ -98,6 +98,7 @@ private struct TerminalPreferencesView: View {
     @State private var rightClickPastes = TerminalBehaviorSettings.rightClickPastes
     @State private var pasteLineByLine = TerminalBehaviorSettings.pasteLineByLine
     @State private var scrollbackLines = TerminalBehaviorSettings.scrollbackLines
+    @State private var keepPagerOutput = TerminalBehaviorSettings.keepPagerOutput
 
     var body: some View {
         Form {
@@ -145,6 +146,14 @@ private struct TerminalPreferencesView: View {
                 }
             }
             Text("How much output each terminal keeps to scroll back through, from 1,000 to 200,000 lines. Applies to tabs opened or reconnected after the change. The session log always has everything.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Toggle("Keep pager output in scrollback", isOn: $keepPagerOutput)
+                .onChange(of: keepPagerOutput) { _, newValue in
+                    TerminalBehaviorSettings.keepPagerOutput = newValue
+                }
+            Text("Pages shown by less, which PAN-OS and Linux use for long output, stay above the prompt when the pager closes instead of disappearing. Turn this off if you run editors such as vi on remote hosts and want the screen restored when they exit.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

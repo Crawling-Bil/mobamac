@@ -121,6 +121,8 @@ final class OpenSession: ObservableObject, Identifiable {
     /// reaches other tabs through these too, keeping their input in order.
     var input: OrderedInput?
     var pastePacer: PastePacer?
+    /// Keeps pager output in the scrollback. See AlternateScreenFilter.
+    let screenFilter = AlternateScreenFilter()
 
     init(profile: SessionProfile, kind: OpenSessionKind, logger: SessionLogger) {
         self.profile = profile
@@ -373,9 +375,12 @@ final class SessionManager: ObservableObject {
         for session in sessions {
             let title = session.title
             session.pastePacer?.start(paste) { [weak self] sent, total in
+                let what = sent == 0
+                    ? "Paste not sent to \(title): the device is in a pager, where pasted text would be read as keystrokes. Quit it (q), then paste again."
+                    : "Paste stopped after line \(sent) of \(total) in \(title): the device started paging."
                 self?.showStatusNotice(
-                    "Paste stopped after line \(sent) of \(total) in \(title): the device is paging (--More--). Turn paging off, for example with \"terminal length 0\", and paste the rest.",
-                    seconds: 10
+                    what + " Turn paging off to avoid this: \"terminal length 0\" on Cisco, \"set cli pager off\" on PAN-OS.",
+                    seconds: 12
                 )
             }
         }

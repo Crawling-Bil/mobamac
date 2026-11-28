@@ -26,7 +26,15 @@ struct RawTerminalHostView: NSViewRepresentable {
 
         connection.onOutput = { [weak terminalView] data in
             DispatchQueue.main.async {
-                terminalView?.feed(byteArray: [UInt8](data)[...])
+                guard let terminalView else { return }
+                for segment in openSession.screenFilter.segments(for: data) {
+                    switch segment {
+                    case .enterAlternateScreen:
+                        AlternateScreenFilter.pushScreenIntoScrollback(terminalView)
+                    case .bytes(let bytes):
+                        terminalView.feed(byteArray: bytes[...])
+                    }
+                }
             }
             openSession.logger.write(data)
             openSession.startupRunner?.noteOutput(data)

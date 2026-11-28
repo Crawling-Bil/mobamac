@@ -43,19 +43,28 @@ struct SSHTerminalHostView: NSViewRepresentable {
             openSession?.pastePacer?.noteOutput(data)
 
             DispatchQueue.main.async {
-                guard let openSession else { return }
-                if openSession.highlightingEnabled {
-                    // Highlighting needs complete lines to run its regexes
-                    // against, so this buffers until a newline shows up —
-                    // trading latency (including the user's own echo) for
-                    // readability. That trade-off is exactly why this path
-                    // only runs when the per-session toggle is on.
-                    let lines = openSession.lineBuffer.append(data)
-                    for line in lines {
-                        terminalView?.feed(text: line + "\r\n")
+                guard let openSession, let terminalView else { return }
+                // On the main thread, in arrival order, so the filter sees
+                // the cursor exactly where the bytes before it left it.
+                for segment in openSession.screenFilter.segments(for: data) {
+                    switch segment {
+                    case .enterAlternateScreen:
+                        AlternateScreenFilter.pushScreenIntoScrollback(terminalView)
+                    case .bytes(let bytes):
+                        if openSession.highlightingEnabled {
+                            // Highlighting needs complete lines to run its regexes
+                            // against, so this buffers until a newline shows up —
+                            // trading latency (including the user's own echo) for
+                            // readability. That trade-off is exactly why this path
+                            // only runs when the per-session toggle is on.
+                            let lines = openSession.lineBuffer.append(Data(bytes))
+                            for line in lines {
+                                terminalView.feed(text: line + "\r\n")
+                            }
+                        } else {
+                            terminalView.feed(byteArray: bytes[...])
+                        }
                     }
-                } else {
-                    terminalView?.feed(byteArray: [UInt8](data)[...])
                 }
             }
         }

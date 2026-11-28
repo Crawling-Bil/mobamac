@@ -22,6 +22,15 @@ enum TerminalBehaviorSettings {
 
     private static let scrollbackLinesKey = "MobaMac.scrollbackLines"
     private static let pasteLineByLineKey = "MobaMac.pasteLineByLine"
+    private static let keepPagerOutputKey = "MobaMac.keepPagerOutput"
+
+    /// Whether pager output stays in the scrollback (AlternateScreenFilter).
+    /// On by default: on network gear the pager is how config is read, and
+    /// losing it when the pager closes is the surprise.
+    static var keepPagerOutput: Bool {
+        get { UserDefaults.standard.object(forKey: keepPagerOutputKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: keepPagerOutputKey) }
+    }
 
     static let scrollbackRange = 1_000...200_000
 

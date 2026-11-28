@@ -115,6 +115,15 @@ final class PastePacer {
 
     private func run(_ paste: Lines, onPaused: @escaping (Int, Int) -> Void) async {
         let quiet = Double(StartupCommandSettings.quietMilliseconds) / 1000
+        // Pasting into a pager that is already open is the worst case: every
+        // letter is a pager command ("h" opens help, "s" saves to a file),
+        // and the screen turns into a mix of help text and output. Refuse
+        // before the first line rather than after it.
+        if Self.isPaging(lock.withLock { recentOutput }) {
+            let total = paste.lines.count
+            await MainActor.run { onPaused(0, total) }
+            return
+        }
         for (index, line) in paste.lines.enumerated() {
             guard !Task.isCancelled else { return }
             let isLast = index == paste.lines.count - 1
@@ -143,18 +152,42 @@ final class PastePacer {
         }
     }
 
-    /// True when output ends at a pager prompt: Cisco and most network
-    /// gear print "--More--" or "-- More --", Junos "---(more)---", some
-    /// others "Press any key to continue".
+    /// True when the device is waiting in a pager or a full-screen program,
+    /// where pasted text would be read as keystrokes, not commands.
+    ///
+    /// Covers the prompts network gear uses: "--More--" (Cisco, Aruba,
+    /// FortiOS, with or without a percentage), "---(more)---" (Junos),
+    /// "<--- More --->", "Press any key to continue", and the `less` that
+    /// PAN-OS and Linux page through: its ":" prompt, "(END)", "lines 1-40",
+    /// "HELP -- Press RETURN for more" and "(press RETURN)". Switching to the
+    /// alternate screen counts too, since only full-screen programs do that.
     static func isPaging(_ output: String) -> Bool {
+        // Inside the alternate screen means a full-screen program is still
+        // running: entered more recently than left.
+        func lastIndex(of codes: [String]) -> String.Index? {
+            codes.compactMap { output.range(of: $0, options: .backwards)?.lowerBound }.max()
+        }
+        if let entered = lastIndex(of: ["\u{1B}[?1049h", "\u{1B}[?1047h", "\u{1B}[?47h"]) {
+            let left = lastIndex(of: ["\u{1B}[?1049l", "\u{1B}[?1047l", "\u{1B}[?47l"])
+            if left.map({ entered > $0 }) ?? true { return true }
+        }
         let plain = output.replacingOccurrences(
-            of: "\u{1B}\\[[0-9;?]*[A-Za-z]",
+            of: "\u{1B}(\\[[0-9;?]*[ -/]*[@-~]|\\][^\u{07}\u{1B}]*(\u{07}|\u{1B}\\\\)|[()][0-9A-Za-z]|[=>78])",
             with: "",
             options: .regularExpression
         )
-        return plain.range(
-            of: "(--\\s*more\\s*--|---\\(more[^)]*\\)---|<--- more --->|press any key to continue[^\\n]*)\\s*$",
+        if plain.range(
+            of: "(--\\s*more\\s*--(\\s*\\(\\d+%\\))?|---\\(more[^)]*\\)---|<--- more --->|press any key to continue[^\\n]*|\\(end\\)|press return for more[^\\n]*|\\(press return\\))\\s*$",
             options: [.regularExpression, .caseInsensitive]
-        ) != nil
+        ) != nil {
+            return true
+        }
+        // less's own prompt is the last line on its own: ":" or "lines 1-40".
+        let lastLine = plain
+            .components(separatedBy: CharacterSet(charactersIn: "\r\n"))
+            .last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty })?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        if lastLine == ":" { return true }
+        return lastLine.range(of: "^lines \\d+-\\d+", options: [.regularExpression, .caseInsensitive]) != nil
     }
 }

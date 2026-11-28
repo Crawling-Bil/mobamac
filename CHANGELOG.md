@@ -17,13 +17,21 @@ Newest first. Version numbers match `CFBundleShortVersionString` in
   line waits until the device has finished answering the one before, so
   every command's output stays together under it and errors are easy to
   spot. The whole block used to go out at once, and the device's echoes
-  landed in the middle of earlier output. A --More-- prompt stops the
-  paste, so the remaining commands are not taken as answers to the pager,
-  and Control-C cancels what is left. It can be turned off in Settings,
+  landed in the middle of earlier output. A pager stops the paste, so the
+  remaining commands are not taken as keystrokes by it, and Control-C
+  cancels what is left. That covers --More-- and the `less` pager PAN-OS
+  and Linux use, and a paste into a pager that is already open is not
+  sent at all. It can be turned off in Settings,
   under Terminal.
 - Each terminal keeps 10,000 lines of scrollback instead of 500, so the
   start of a long "show running-config" is still there to scroll back to.
   The amount is set in Settings, under Terminal.
+- Output read through a pager stays in the scrollback. PAN-OS and Linux
+  page long output with less, which drew on a separate screen that was
+  thrown away when it closed, so a config read page by page could not be
+  scrolled back to. Now every page scrolls up above the prompt like any
+  other output, and the command that opened the pager stays above it.
+  It can be turned off in Settings, under Terminal.
 - Typing and pasting reach the device in exactly the order they were
   entered. Each keystroke used to be sent separately, and under load two
   could arrive swapped.
